@@ -10,6 +10,20 @@ function sync(tracker, rows, accountKey = 'account-a') {
 
 const roundChanges = ({latestId, arrivals}) => ({latestId, arrivals});
 
+test('a bot already waiting at startup is visible without attributing it to a past event', () => {
+  const tracker = createRunContinuity();
+  const history = {...row('history', 1), trigger: 'person', lastReplyAt: at(2)};
+  const snapshot = {status: 'connected', accountKey: 'a', events: [history], bots: [{key: 'bot-a'}]};
+  const sample = (state, sampledAt) => tracker.update({...snapshot,
+    desktopActivity: {access: 'ready', states: {'bot-a': state}, sampledAt}});
+  const first = sample('waiting', 1);
+  assert.equal(first.byBot.get('bot-a')?.status, 'waiting-input');
+  assert.equal(first.byRun.size, 0);
+  assert.equal(sample('idle', 2).byBot.size, 0);
+  assert.equal(sample('waiting', 3).byBot.get('bot-a')?.status, 'waiting-input');
+  assert.equal(tracker.update(snapshot).byBot.size, 0);
+});
+
 test('an event refresh carrying the same desktop sample cannot confirm a stop', () => {
   const tracker = createRunContinuity();
   const key = 'bot-a';

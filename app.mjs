@@ -1,13 +1,19 @@
 import {parseImport, localizeImportedEvents} from './data.mjs';
 import {parseOtlp} from './otlp.mjs';
 import {createLiveUpdates, createRunContinuity, orderBotCards, refreshChanges, refreshRunMessage, showsRunMotion} from './live-updates.mjs';
-import {createEventStore, mergeEventLog, formatHandoff} from './event-store.mjs';
+import {mergeEventLog, formatHandoff} from './event-store.mjs';
 import {createRoutingControls} from './routing-controls.mjs';
 import {routingEventDetail} from './routing.mjs';
 import {currentLanguage, localizeDocument, setLanguage, tr} from './i18n.mjs';
-import {summarizeWeeklyQuota} from './weekly-quota.mjs';
+import {createLedgerSession} from './ledger-session.mjs';
+import {activityFor, statusFor, matchesStatus, isAwaiting, eventsInPeriod, eventMetrics, timeBuckets, timeRange} from './event-view.mjs';
+import {enhanceStatusFilter} from './status-filter.mjs';
+import {formatters, setFormatters, amount, count, optionalDate, tokens, escape} from './format.mjs';
+import {renderQuota, renderUsage} from './usage-view.mjs';
 
 const byId = (id) => document.getElementById(id);
+const statusSelect = byId('status');
+const syncStatusFilter = enhanceStatusFilter(statusSelect);
 const languageKey = 'grok-radar-language';
 function browserLanguage() {
   try {
@@ -18,24 +24,16 @@ function browserLanguage() {
 }
 setLanguage(window.grokWorkbenchLanguage ?? browserLanguage());
 
-const money = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 10});
-const amount = (value) => value == null ? '—' : money.format(value);
-let formatters;
-function setFormatters() {
-  const locale = tr('zh-CN', 'en-US');
-  const hoursAndMinutes = {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'};
-  formatters = {
-    number: new Intl.NumberFormat(locale),
-    percent: new Intl.NumberFormat(locale, {maximumFractionDigits: 1}),
-    time: new Intl.DateTimeFormat(locale, hoursAndMinutes),
-    checkedTime: new Intl.DateTimeFormat(locale, {...hoursAndMinutes, second: '2-digit'}),
-    dayTime: new Intl.DateTimeFormat(locale, {month: '2-digit', day: '2-digit', ...hoursAndMinutes}),
-    weekdayTime: new Intl.DateTimeFormat(locale, {weekday: 'short', ...hoursAndMinutes}),
-    fullTime: new Intl.DateTimeFormat(locale, {dateStyle: 'long', timeStyle: 'medium'}),
-  };
+function resetFilters() {
+  flowFilter = null;
+  days = 0;
+  page = 0;
+  byId('search').value = '';
+  statusSelect.value = '';
+  syncStatusFilter();
 }
+
 setFormatters();
-const count = (value) => value == null ? '—' : formatters.number.format(value);
 const statusLabels = {
   ignored: ['已忽略', 'Ignored'], done: ['已完成', 'Completed'], draft: ['待交接', 'Pending handoff'],
   dispatching: ['正在打开', 'Opening'], 'handed-off': ['待镜像确认', 'Awaiting confirmation'],
@@ -73,9 +71,6 @@ const defaultRoleNames = {
   REVIEWER: '测试',
   WRITER: '润色师',
 };
-const escape = (value) => String(value ?? '—').replace(/[&<>"']/g, (char) => (
-  {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]
-));
 const icon = (name) => `<svg aria-hidden="true"><use href="#i-${name}"></use></svg>`;
 const pageSize = 12;
 const relay = (variant = '') => `<span class="relay-orb ${variant}" aria-hidden="true"><span class="relay-orb__ticks"></span><span class="relay-orb__case"><span class="relay-orb__seam"></span><span class="relay-orb__panel"><i></i><i></i><b></b></span></span></span>`;
@@ -86,11 +81,7 @@ let local = {status: 'waiting', events: [], bots: []};
 let activity = runContinuity.update(local);
 let recentByBot = new Map();
 let flowMarkup = '';
-let operations = createEventStore();
-let account = null;
-let ledgerEpoch = 0;
-let ledgerReady = false;
-let ledgerQueue = Promise.resolve();
+const ledger = createLedgerSession(message => bridge('workbenchLedger', message), firstRoleBindings);
 let saved = null;
 let displayEvents = [];
 let focusId = null;
@@ -104,8 +95,6 @@ let syncFeedbackTimer;
 let page = 0;
 let days = 0;
 let flowFilter = null;
-let chartData = [];
-let tempoData = null;
 const dialogOpeners = new WeakMap();
 let detailId = null;
 let waitingNoticeId = null;
@@ -114,17 +103,6 @@ const displaySource = (key) => Object.hasOwn(sourceLabels, key) ? tr(...sourceLa
   (Object.hasOwn(sourceStyles, key) ? sourceStyles[key][0] : key) ?? '—';
 const displayStatus = (key) => tr(...(Object.hasOwn(statusLabels, key) ? statusLabels[key] : statusLabels.unknown));
 const latency = (value) => value == null ? '—' : value < 1000 ? `${count(value)} ms` : `${(value / 1000).toFixed(2)} s`;
-const tokenFields = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'];
-const sum = (items, getValue) => {
-  let total = null;
-  for (const item of items) {
-    const value = getValue(item);
-    if (value != null) total = (total ?? 0) + value;
-  }
-  return total;
-};
-const tokens = (row) => sum(tokenFields, (field) => row[field]);
-const optionalDate = (value, formatter = formatters.dayTime) => Number.isFinite(Date.parse(value)) ? formatter.format(new Date(value)) : '—';
 function displayEventTitle(row) {
   if (row.origin !== 'grok') return row.title;
   if (row.title === '用户发起的回合') return tr(row.title, 'User-initiated turn');
@@ -132,22 +110,16 @@ function displayEventTitle(row) {
   if (row.title === 'Grok Bot 对话回合') return tr(row.title, 'Grok Bot turn');
   return row.title;
 }
-const boundBotFor = (role) => (local.bots ?? []).find((bot) => bot.key === operations.getBindings()[role]);
+const boundBotFor = (role) => (local.bots ?? []).find((bot) => bot.key === ledger.getBindings()[role]);
 const suggestedBot = (row) => row.origin === 'workbench' && row.status === 'draft' ? boundBotFor(row.agent) : undefined;
 const assignedName = (row) => row.targetName ?? suggestedBot(row)?.name ?? row.agent;
 const botKey = (row) => row.targetKey ?? row.agentKey ?? suggestedBot(row)?.key ?? (row.agent ? 'role:' + row.agent : null);
 const sourceKey = (row) => row.origin === 'import' ? 'imported' : row.source;
-function rowActivity(row) {
-  if (row.origin === 'grok') return activity.byRun.get(row.id);
-  if (row.origin !== 'workbench') return undefined;
-  const linked = activity.byRun.get(row.observedId);
-  return linked?.handoffId === row.id && linked.agentKey === row.targetKey ? linked : undefined;
-}
-const rowStatus = (row) => rowActivity(row)?.status ?? (row.origin === 'grok' ? 'observed' : row.status ?? 'unknown');
+const rowActivity = row => activityFor(row, activity.byRun);
+const rowStatus = row => statusFor(row, activity.byRun);
 const rowMatches = (row, id) => !!id && (row.id === id || row.liveObservedId === id);
-const isAwaiting = (row) => row.status === 'dispatching' || row.status === 'handed-off';
-const pendingEvents = () => operations.events().filter((row) => row.status === 'draft');
-const readyToRoute = () => native && ledgerReady && local.status === 'connected' && !!account;
+const pendingEvents = () => ledger.events().filter((row) => row.status === 'draft');
+const readyToRoute = () => native && ledger.ready && local.status === 'connected';
 
 function firstRoleBindings() {
   const result = {};
@@ -158,15 +130,7 @@ function firstRoleBindings() {
   return result;
 }
 
-function withinPeriod() {
-  if (!days) return displayEvents;
-  const now = Date.now();
-  const start = now - days * 86_400_000;
-  return displayEvents.filter((item) => {
-    const value = Date.parse(item.at);
-    return value >= start && value <= now;
-  });
-}
+const withinPeriod = () => eventsInPeriod(displayEvents, days);
 
 function report(message = '', type = '', eventId = null) {
   waitingNoticeId = eventId;
@@ -200,6 +164,11 @@ async function refreshSync(event) {
     if (!result?.ok) throw new Error(result?.error || tr('刷新失败，请再试一次。', "Refresh failed. Try again."));
     if (result.status !== 'connected' || local.status !== 'connected') {
       throw new Error(tr('暂时读不到 Grok Bot 的本机数据。打开 Grok Bot 确认账号后，可以再刷新。', "Local Grok Bot data is unavailable. Open Grok Bot, check the active account, and refresh."));
+    }
+    if (ledger.account && !ledger.ready && !ledger.loading) await loadLedger();
+    if (ledger.ready && await ledger.retryHandoffs()) {
+      render();
+      report(tr('交接结果已保存。', 'Handoff results saved.'));
     }
     const change = refreshChanges(before, local);
     const events = change.events ? tr('事件已更新', "Events updated") : tr('事件暂无更新', "No new events");
@@ -255,36 +224,22 @@ async function connectRunStatus(event) {
   }
 }
 
-function editLedger(update) {
-  if (!readyToRoute()) return Promise.reject(new Error(tr('请等待 Grok Bot 连接和事件账本加载。', "Wait for Grok Bot to connect and the event ledger to load.")));
-  const key = account;
-  const revision = ledgerEpoch;
-  const stillCurrent = () => account === key && ledgerEpoch === revision && readyToRoute();
-  const run = ledgerQueue.then(async () => {
-    if (!stillCurrent()) throw new Error(tr('Grok Bot 连接已变化，请重新打开事件。', "The Grok Bot connection changed. Reopen the event."));
-    const candidate = createEventStore(operations.serialize(), {resumeInterrupted: false});
-    const changed = update(candidate);
-    if (changed === false) return false;
-    const savedState = await bridge('workbenchLedger', {op: 'save', accountKey: key, data: candidate.serialize()});
-    if (!savedState?.ok) throw new Error(savedState?.error || tr('本机事件账本保存失败。', "Could not save the local event ledger."));
-    if (!stillCurrent()) throw new Error(tr('Grok Bot 连接已变化，请重新打开事件。', "The Grok Bot connection changed. Reopen the event."));
-    operations = candidate;
-    render();
-    return changed;
-  });
-  ledgerQueue = run.catch(() => {});
-  return run;
+async function editLedger(update) {
+  if (!readyToRoute()) throw new Error(tr('请等待 Grok Bot 连接和事件账本加载。', 'Wait for Grok Bot to connect and the event ledger to load.'));
+  const changed = await ledger.edit(update);
+  if (changed !== false) render();
+  return changed;
 }
 
 function reconcileMirror(events = local.events) {
-  if (!readyToRoute() || !operations.events().some((row) => row.targetKey)) return;
-  const revision = ledgerEpoch;
+  if (!readyToRoute() || !events.some(row => row?.handoffId) || !ledger.events().some(row => row.targetKey)) return;
+  const revision = ledger.revision;
   void editLedger((store) => store.reconcile(events))
     .then(() => {
-      const confirmed = operations.events().find((row) => row.id === waitingNoticeId && row.status === 'confirmed');
-      if (ledgerEpoch === revision && confirmed) report(tr(`已从镜像确认 ${confirmed.targetName} 的事件。`, `The local cache confirmed the handoff to ${confirmed.targetName}.`));
+      const confirmed = ledger.events().find((row) => row.id === waitingNoticeId && row.status === 'confirmed');
+      if (ledger.revision === revision && confirmed) report(tr(`已从镜像确认 ${confirmed.targetName} 的事件。`, `The local cache confirmed the handoff to ${confirmed.targetName}.`));
     })
-    .catch((failure) => { if (ledgerEpoch === revision) report(failure.message, 'error'); });
+    .catch((failure) => { if (ledger.revision === revision) report(failure.message, 'error'); });
 }
 
 const pulsesFor = (row, pulses) => pulses.has(row.id) || pulses.has(row.liveObservedId);
@@ -305,32 +260,35 @@ function highlight(ids, {replies = [], bots = []} = {}) {
   pulseTimer = setTimeout(() => {
     clearPulses();
     if (local.events.some((row) => row.id === focusId)) focusId = lastObservedId;
-    const items = withinPeriod();
-    renderFlow(items);
-    renderRows(items);
+    renderEventViews(withinPeriod());
   }, 5000);
 }
 
 async function dispatchEvent(id, targetKey) {
   const selectedBot = local.bots?.find((item) => item.key === targetKey);
   if (!selectedBot) throw new Error(tr('所选 Bot 已不在当前名册，请重新选择。', "This bot is no longer in the roster. Choose another bot."));
-  const key = account;
-  const revision = ledgerEpoch;
+  const key = ledger.account;
+  const revision = ledger.revision;
   const event = await editLedger((store) => store.reserve(id, {targetKey, targetName: selectedBot.name}));
-  if (account !== key || ledgerEpoch !== revision || !readyToRoute()) return;
+  if (ledger.account !== key || ledger.revision !== revision || !readyToRoute()) return;
   let receipt;
   try {
     receipt = await bridge('workbenchHandoff', {accountKey: key, targetKey, eventId: id, text: formatHandoff(event)});
   } catch {
     receipt = {ok: false, uncertain: true};
   }
-  if (account !== key || ledgerEpoch !== revision || !readyToRoute()) return;
-  await editLedger((store) => receipt?.uncertain || typeof receipt?.ok !== 'boolean'
-    ? store.markUncertain(id)
-    : store.complete(id, receipt));
+  if (ledger.account !== key || ledger.revision !== revision || !readyToRoute()) return;
+  try {
+    await ledger.recordHandoff(id, receipt);
+  } catch (failure) {
+    if (ledger.revision === revision) report(failure.message, 'error');
+    throw failure;
+  }
+  if (ledger.revision !== revision) return;
+  render();
   reconcileMirror();
   if (receipt?.ok) {
-    const confirmed = operations.events().some((row) => row.id === id && row.status === 'confirmed');
+    const confirmed = ledger.events().some((row) => row.id === id && row.status === 'confirmed');
     report(confirmed ? tr(`已从镜像确认 ${selectedBot.name} 的事件。`, `The local cache confirmed the handoff to ${selectedBot.name}.`) : tr(`已打开 ${selectedBot.name}，等待 Grok Bot 镜像确认。`, `Opened ${selectedBot.name}. Waiting for the local cache to confirm.`), '', confirmed ? null : id);
   } else if (receipt?.uncertain || typeof receipt?.ok !== 'boolean') {
     report(tr('本次交接结果待镜像确认。', "Waiting for the local cache to confirm this handoff."), 'error', id);
@@ -343,17 +301,13 @@ const routingControls = createRoutingControls({
   async addEvent(kind, input) {
     const event = await editLedger((store) => store.add(kind, input));
     highlight([event.id]);
-    flowFilter = null;
-    days = 0;
-    page = 0;
-    byId('search').value = '';
-    byId('status').value = '';
+    resetFilters();
     report(event.route === 'ignored' ? tr('事件已记录，规则判断无需交接。', "Event logged. No handoff is needed.") : tr('事件已记录，可在待交接队列选择 Bot。', "Event logged. Choose a bot in Pending handoffs."));
     render();
   },
   getPending: pendingEvents,
   getBots: () => readyToRoute() ? (local.bots ?? []) : [],
-  getBindings: () => operations.getBindings(),
+  getBindings: () => ledger.getBindings(),
   saveBindings: (bindings) => editLedger((store) => {
     const validTargets = new Set((local.bots ?? []).map((bot) => bot.key));
     if (Object.values(bindings).some((key) => key && !validTargets.has(key))) {
@@ -366,115 +320,24 @@ const routingControls = createRoutingControls({
 });
 
 
-function tickBars(rows, segments = 10) {
-  if (!rows.length) return '';
-  const times = rows.map((row) => Date.parse(row.at)).filter(Number.isFinite);
-  if (!times.length) return '';
-  const start = times.reduce((left, right) => Math.min(left, right));
-  const end = times.reduce((left, right) => Math.max(left, right));
-  const counts = Array(segments).fill(0);
-  for (const at of times) {
-    const index = start === end ? segments - 1 : Math.min(segments - 1, Math.floor((at - start) / (end - start) * segments));
-    counts[index]++;
-  }
+function tickBars(rows, range) {
+  if (!range || !rows.length) return '';
+  const counts = timeBuckets(rows, range, 14);
   const peak = Math.max(...counts);
   return counts.map((hits) => `<i style="--height:${hits ? (18 + hits / peak * 82).toFixed(0) : '10'}%"${hits ? '' : ' class="quiet"'}></i>`).join('');
 }
 
-function quotaDuration(milliseconds) {
-  const minutes = Math.ceil(milliseconds / 60_000);
-  const days = Math.floor(minutes / 1440);
-  const hours = Math.floor(minutes / 60) % 24;
-  const remainder = minutes % 60;
-  const parts = [
-    days && tr(`${count(days)} 天`, `${count(days)}d`),
-    hours && tr(`${count(hours)} 小时`, `${count(hours)}h`),
-    !days && remainder && tr(`${count(remainder)} 分钟`, `${count(remainder)}m`),
-  ];
-  return parts.filter(Boolean).join(' ');
-}
-
-function quotaForecast(quota) {
-  switch (quota.forecast) {
-    case 'depleted': return tr('本周额度已用完', 'Weekly quota used up');
-    case 'until-reset': return tr('预计够用到重置', 'On track until reset');
-    case 'outdated': return tr('等额度更新后再估算', 'Waiting for newer quota data');
-    case 'estimate': {
-      const left = quotaDuration(quota.estimatedMs);
-      return tr(`约 ${left}后用完`, `About ${left} left at this pace`);
-    }
-    default: return '—';
-  }
-}
-
-function renderQuota() {
-  const card = byId('weekly-quota');
-  card.hidden = !native;
-  if (!native) return;
-  const checkedAt = Date.parse(local.checkedAt);
-  const quota = local.status === 'connected' ?
-    summarizeWeeklyQuota(local.weeklyQuota, Number.isFinite(checkedAt) ? checkedAt : Date.now()) : null;
-  const timing = byId('weekly-quota-time');
-  byId('weekly-quota-body').hidden = timing.hidden = !quota;
-  byId('weekly-quota-empty').hidden = !!quota;
-  if (!quota) return;
-
-  const meter = byId('weekly-quota-meter');
-  meter.setAttribute('aria-valuenow', String(quota.remainingPercent));
-  meter.style.setProperty('--quota-fill', `${quota.remainingPercent * 2.7}deg`);
-  meter.dataset.low = String(quota.remainingPercent < 15);
-  const remaining = formatters.percent.format(quota.remainingPercent);
-  byId('weekly-quota-value').textContent = remaining;
-  const countdown = byId('weekly-quota-countdown');
-  countdown.hidden = quota.untilResetMs === null;
-  const balance = tr(`剩余 ${remaining}%`, `${remaining}% remaining`);
-  if (!countdown.hidden) {
-    const left = quotaDuration(quota.untilResetMs);
-    countdown.textContent = tr(`${left}后重置`, `Reset in ${left}`);
-  }
-  meter.setAttribute('aria-valuetext', countdown.hidden ? balance : `${balance}${tr('，', ', ')}${countdown.textContent}`);
-
-  const marker = byId('weekly-quota-marker');
-  marker.hidden = quota.expectedRemainingPercent === null;
-  if (!marker.hidden) {
-    marker.style.setProperty('--quota-marker-angle', `${225 + quota.expectedRemainingPercent * 2.7}deg`);
-    const expected = formatters.percent.format(quota.expectedRemainingPercent);
-    marker.title = tr(`按均匀预算，此时应剩 ${expected}%`, `Even budget at the last update: ${expected}% remaining`);
-  }
-  const pace = quota.pacePercent;
-  const badge = byId('weekly-quota-pace-badge');
-  badge.hidden = pace === null;
-  badge.dataset.tone = pace > 100 ? 'warning' : '';
-  badge.textContent = pace > 100 ? tr('偏快', 'Fast') : pace === 100 ? tr('持平', 'On pace') : tr('偏慢', 'Slow');
-  byId('weekly-quota-pace').textContent = pace === null ? '—' : pace > 999 ? '>999%' : `${count(pace)}%`;
-
-  const reset = byId('weekly-quota-reset');
-  reset.textContent = quota.resetAt === null ? '—' : formatters.weekdayTime.format(quota.resetAt);
-  reset.title = quota.resetAt === null ? '' : formatters.fullTime.format(quota.resetAt);
-  reset.dataset.tone = quota.resetAt === null ? 'muted' : '';
-  const forecast = byId('weekly-quota-forecast');
-  forecast.textContent = quotaForecast(quota);
-  forecast.dataset.tone = ['estimate', 'depleted'].includes(quota.forecast) ? 'warning' : 'muted';
-  const updated = formatters.dayTime.format(quota.updatedAt);
-  timing.textContent = tr(`更新于 ${updated}`, `Updated ${updated}`);
-}
-
 function renderMetrics(items) {
-  const ignored = items.filter((row) => row.status === 'ignored');
-  const waiting = items.filter((row) => {
-    const run = rowActivity(row);
-    return row.status === 'draft' || isAwaiting(row) || (run && run.status !== 'completion-unconfirmed');
-  });
-  const confirmed = items.filter((row) => row.origin === 'grok' || row.status === 'confirmed');
+  const {ignored, observed, pending} = eventMetrics(items, activity.byRun);
+  const range = timeRange(items);
   const cards = [
-    [tr('事件', "Events"), items, 'plain'], [tr('已忽略', "Ignored"), ignored, 'quiet'],
-    [tr('Grok 已观测', "Observed by Grok"), confirmed, 'green'], [tr('待处理', "Pending"), waiting, 'red'],
+    [tr('事件总数', 'Events'), items, 'plain', 'inbox'], [tr('已忽略', 'Ignored'), ignored, 'quiet', 'muted'],
+    [tr('Grok 已观测', 'Observed by Grok'), observed, 'green', 'confirm'], [tr('待处理', 'Pending'), pending, 'pending', 'clock'],
   ];
-  byId('metrics').innerHTML = cards.map(([label, rows, tone]) => `
-    <div class="metric tone-${tone}"><span class="metric-label">${label}</span>
+  byId('metrics').innerHTML = cards.map(([label, rows, tone, mark]) => `
+    <div class="metric tone-${tone}"><span class="metric-label">${icon(mark)}${label}</span>
       <strong class="metric-value">${count(rows.length)}</strong>
-      <span class="metric-bars" aria-hidden="true">${tickBars(rows)}</span></div>`).join('');
-  byId('board-timeline').innerHTML = tickBars(items, 24);
+      <span class="metric-bars" aria-hidden="true">${tickBars(rows, range)}</span></div>`).join('');
 }
 
 function currentEvent(items) {
@@ -524,8 +387,7 @@ function renderFlow(items) {
   byId('flow-title').textContent = tr('事件流转', "Event flow");
   const access = local.desktopActivity?.access;
   byId('flow-subtitle').textContent = access === 'permission' ? tr('授权读取 Grok Bot 的实时状态后，流光会随任务开始和停止。', "Allow live Grok Bot status to see when tasks start and stop.") :
-    access === 'unavailable' ? tr('暂时读不到 Grok Bot 的实时状态，连接恢复后会自动更新。', "Live Grok Bot status is unavailable. It will update when the connection returns.") : tr('事件进入工作台，专项任务确认后交给已连接的 Grok Bot。', "Events enter the dashboard. Confirm a handoff to pass work to a connected bot.");
-  rate.classList.add('latest-recipient');
+    access === 'unavailable' ? tr('暂时读不到 Grok Bot 的实时状态，连接恢复后会自动更新。', "Live Grok Bot status is unavailable. It will update when the connection returns.") : tr('点选来源或 Bot，筛选下方的事件日志。', 'Select a source or bot to filter the event log.');
 
   const sourceCounts = new Map();
   const agentCounts = new Map();
@@ -573,7 +435,8 @@ function renderFlow(items) {
   rate.classList.toggle('is-arrival', !liveLeader && (!!arriving || !!newBot));
   rate.dataset.activity = liveStatus ?? '';
   rate.hidden = !liveLeader && !newBot && !recent;
-  rate.textContent = liveLeader ? `${activityText} · ${liveRecipient}` :
+  const liveSummary = tr(`${count(liveCount)} 个 Bot · ${activityText}`, `${count(liveCount)} ${liveCount === 1 ? 'bot' : 'bots'} · ${activityText}`);
+  rate.textContent = liveLeader ? liveSummary :
     !arriving && newBot ? tr(`新加入 · ${newBot.title}`, `New bot · ${newBot.title}`) :
     recent ? `${replying ? tr('有新回复', "New reply") : arriving ? tr('刚更新', "Just updated") : tr('最近', "Latest")} · ${assignedName(recent) ?? displaySource(recentSource)}` : '';
   rate.title = rate.textContent;
@@ -587,8 +450,8 @@ function renderFlow(items) {
     const label = sender ? tr(`${sender} 交给 ${title}`, `${sender} → ${title}`) : title;
     const hint = run.status === 'completion-unconfirmed' ? tr('尚未确认任务是否结束。点击查看事件。', "Completion is unconfirmed. Open the event for details.") : tr('查看这条事件', "Open event");
     return `<button type="button" class="flow-task" data-live-event="${escape(event.id)}" title="${hint}">
-      <span class="flow-task-text"><strong>${escape(label)}</strong>${run.task ? `<small>${escape(run.task)}</small>` : ''}</span>
-      <span class="flow-task-state">${displayStatus(run.status)} ${icon('chevron')}</span></button>`;
+      <span class="flow-task-icon">${icon('bars')}</span><span class="flow-task-text"><strong>${escape(label)}</strong>${run.task ? `<small>${escape(run.task)}</small>` : ''}</span>
+      <span class="flow-task-state">${tr('查看事件', 'View event')} ${icon('chevron')}</span></button>`;
   }).join('');
 
   const makeNodes = (nodes, field, side, current, pulsing) => nodes.map((item, index) => {
@@ -604,8 +467,8 @@ function renderFlow(items) {
   }).join('');
 
   const pending = pendingEvents().length;
-  const waiting = operations.events().filter(isAwaiting).length;
-  const confirmed = operations.events().filter((row) => row.status === 'confirmed').length;
+  const waiting = ledger.events().filter(isAwaiting).length;
+  const confirmed = ledger.events().filter((row) => row.status === 'confirmed').length;
   const ignored = items.filter((row) => row.status === 'ignored').length;
   const relayNote = liveLeader ? liveRecipient : !arriving && newBot ? tr('Grok Bot 名册', 'Grok Bot roster') : recent?.sourceAgentKey && agentNames.has(recent.sourceAgentKey)
     ? tr(`来源 · ${agentNames.get(recent.sourceAgentKey)}`, `From ${agentNames.get(recent.sourceAgentKey)}`)
@@ -613,20 +476,19 @@ function renderFlow(items) {
   const markup = `<div class="flow-plot">
     <svg class="flow-edges" aria-hidden="true"></svg>
     <div class="flow-column sources"><h3>${tr('事件来源', 'Event sources')}</h3><div class="node-stack source-stack">${makeNodes(sourceNodes, 'source', 'source', focusSource, pulsingSources)}</div></div>
-    <div class="flow-column relay-column"><h3>${tr('事件路由', 'Routing')}</h3><div class="relay-state" data-activity="${liveStatus ?? ''}">${activityText || (replying ? tr('回复已同步', "Reply synced") : newBot && !arriving ? tr('名册已同步', "Roster synced") : recent?.origin === 'grok' ? tr('同步', "Synced") : recent?.origin === 'workbench' ? tr('工作台', "Workbench") : tr('记录', "Log"))}</div>
+    <div class="flow-column relay-column"><h3 class="sr-only">${tr('事件路由', 'Routing')}</h3><div class="relay-state" data-activity="${liveStatus ?? ''}">${activityText || (replying ? tr('回复已同步', "Reply synced") : newBot && !arriving ? tr('名册已同步', "Roster synced") : recent?.origin === 'grok' ? tr('同步', "Synced") : recent?.origin === 'workbench' ? tr('工作台', "Workbench") : tr('记录', "Log"))}</div>
       <div class="router">${relay(moving ? 'relay-orb--running' : !liveLeader && inViewActivity ? 'relay-orb--active' : '')}</div>
       <p class="relay-note" title="${escape(relayNote)}">${escape(relayNote)}</p></div>
     <div class="flow-column specialists"><h3>${tr('处理角色与 Bot', 'Roles and bots')}</h3><div class="node-stack agent-stack">${makeNodes(agents, 'recipient', 'agent', focusBot, pulsingAgents)}</div></div>
     </div>${tasks ? `<section class="flow-tasks" aria-label="${tr('当前任务', 'Current tasks')}">${tasks}</section>` : ''}<div class="guard-rack">
       <button class="rack-tile ignored-tile" type="button" data-ignore aria-pressed="false">
-        <span class="activity-pips" aria-hidden="true">${Array.from({length: 24}, (_, i) => `<i${i < ignored ? ' class="is-filled"' : ''}></i>`).join('')}</span>
-        <span class="rack-title">${tr('已忽略', 'Ignored')} <b>${count(ignored)}</b></span>
+        <span class="rack-icon">${icon('muted')}</span><span><strong>${tr('已忽略', 'Ignored')}</strong><small>${tr(`${count(ignored)} 条事件`, `${count(ignored)} ${ignored === 1 ? 'event' : 'events'}`)}</small></span>${icon('chevron')}
       </button>
       <button class="rack-tile guard-tile" id="routing-approval-open" type="button" ${readyToRoute() ? '' : 'disabled'}>
         <span class="rack-icon">${icon('shield')}</span><span><strong>${tr('待交接事件', 'Pending handoffs')}</strong><small>${tr(`${count(pending)} 条可选 Bot`, `${count(pending)} to assign`)}</small></span>${icon('chevron')}
       </button>
       <div class="rack-tile human-tile"><span class="rack-icon">${icon('logo')}</span>
-        <span><strong>${tr('真实交接', 'Handoffs')}</strong><small>${tr(`待确认 ${count(waiting)} · 已确认 ${count(confirmed)}`, `${count(waiting)} awaiting · ${count(confirmed)} confirmed`)}</small></span></div>
+        <span><strong>${tr('交接回执', 'Handoff receipts')}</strong><small>${tr(`待确认 ${count(waiting)} · 已确认 ${count(confirmed)}`, `${count(waiting)} awaiting · ${count(confirmed)} confirmed`)}</small></span></div>
     </div>`;
   if (markup === flowMarkup) {
     updateFlowSelection(root);
@@ -727,204 +589,6 @@ function drawFlow() {
 }
 
 
-function renderUsage(items) {
-  const priced = items.filter((row) => row.origin === 'import' && row.actualUsd != null);
-  const actual = sum(priced, (row) => row.actualUsd);
-  chartData = priced.sort((a, b) => a.at.localeCompare(b.at));
-  byId('usage-title').textContent = priced.length ? tr('导入用量', "Imported usage") : tr('事件趋势', "Event trends");
-  byId('cost-caption').textContent = priced.length ? tr('仅统计文件里有记录的金额', "Totals include charges recorded in imported files") : tr('按事件时间统计', "Events by time");
-  byId('cost-unit').hidden = !priced.length;
-  byId('usage-summary').hidden = !priced.length;
-  byId('usage-summary').innerHTML = priced.length ? `<strong>${amount(actual)}</strong>` : '';
-  byId('chart-wrap').hidden = !priced.length;
-  byId('chart-legend').hidden = true;
-  renderTempo(priced.length ? [] : items);
-  byId('sync-details').hidden = false;
-  const fields = [
-    [tr('已连接 Bot', "Connected bots"), count(local.bots?.length ?? 0)],
-    [tr('本机事件更新', "Local events updated"), optionalDate(local.sourceUpdatedAt)],
-    [tr('最近检查', "Last checked"), optionalDate(local.checkedAt, formatters.checkedTime)],
-  ];
-  byId('sync-details').innerHTML = fields.map(([name, value]) => `<dt>${name}</dt><dd>${escape(value)}</dd>`).join('');
-  if (priced.length) {
-    byId('chart').setAttribute('aria-label', tr(`导入记录用量 ${amount(actual)}`, `Imported usage ${amount(actual)}`));
-    drawChart();
-  }
-}
-
-
-function chartContext(canvas) {
-  const width = canvas.clientWidth;
-  const height = canvas.clientHeight;
-  if (!width || !height) return null;
-  const scale = window.devicePixelRatio || 1;
-  canvas.width = Math.round(width * scale);
-  canvas.height = Math.round(height * scale);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-  ctx.scale(scale, scale);
-  ctx.font = '11px system-ui';
-  const styles = getComputedStyle(document.documentElement);
-  const color = (name) => styles.getPropertyValue(name).trim();
-  const colors = {
-    muted: color('--muted'), grid: color('--grid'), surface: color('--surface'),
-    primary: color('--chart-primary'), secondary: color('--chart-secondary'),
-    tempoBase: color('--tempo-base'),
-  };
-  return {ctx, width, height, colors};
-}
-
-function drawChartGrid(ctx, colors, plot, labels) {
-  const {left, right, top, bottom} = plot;
-  ctx.fillStyle = colors.muted;
-  ctx.strokeStyle = colors.grid;
-  for (const [fraction, label] of labels) {
-    const y = bottom - fraction * (bottom - top);
-    ctx.beginPath();
-    ctx.moveTo(left, y);
-    ctx.lineTo(right, y);
-    ctx.stroke();
-    ctx.fillText(label, 2, y + 4);
-  }
-}
-
-function drawChartTimeAxis(ctx, colors, {left, right, bottom}, start, end) {
-  const crossesDate = end - start >= 86_400_000 || new Date(start).getDate() !== new Date(end).getDate();
-  const formatter = crossesDate ? formatters.dayTime : formatters.time;
-  const min = formatter.format(start);
-  const max = formatter.format(end);
-  ctx.fillStyle = colors.muted;
-  if (min === max) {
-    ctx.fillText(min, (left + right - ctx.measureText(min).width) / 2, bottom + 16);
-    return;
-  }
-  ctx.fillText(min, left, bottom + 16);
-  ctx.fillText(max, right - ctx.measureText(max).width, bottom + 16);
-  if (right - left >= 310) {
-    const mid = formatter.format(start + (end - start) / 2);
-    if (mid !== min && mid !== max) {
-      ctx.fillText(mid, (left + right - ctx.measureText(mid).width) / 2, bottom + 16);
-    }
-  }
-}
-
-function renderTempo(items) {
-  const panel = byId('tempo');
-  if (!panel) return;
-  const timestamps = items.map((row) => Date.parse(row.at)).filter(Number.isFinite);
-  panel.hidden = !timestamps.length;
-  if (panel.hidden) {
-    tempoData = null;
-    return;
-  }
-  const start = timestamps.reduce((min, timestamp) => Math.min(min, timestamp));
-  const end = timestamps.reduce((max, timestamp) => Math.max(max, timestamp));
-  const span = end - start;
-  const buckets = Array(span === 0 ? 1 : 20).fill(0);
-  for (const timestamp of timestamps) {
-    const index = span === 0 ? 0 : Math.min(buckets.length - 1, Math.floor((timestamp - start) / span * buckets.length));
-    buckets[index]++;
-  }
-  const peak = Math.max(...buckets);
-  tempoData = {start, end, buckets, peak};
-  byId('tempo-range').textContent = span === 0 ? tr(`${count(peak)} 个回合`, `${count(peak)} ${peak === 1 ? 'turn' : 'turns'}`) : tr(`峰值 ${count(peak)}`, `Peak ${count(peak)}`);
-  byId('tempo-chart').setAttribute('aria-label', span === 0
-    ? tr(`${formatters.fullTime.format(start)}，${count(peak)} 个回合`, `${formatters.fullTime.format(start)}, ${count(peak)} ${peak === 1 ? 'turn' : 'turns'}`)
-    : tr(`从 ${formatters.fullTime.format(start)} 到 ${formatters.fullTime.format(end)} 分为 ${buckets.length} 段，共 ${count(timestamps.length)} 个回合，单段最多 ${count(peak)} 个`, `From ${formatters.fullTime.format(start)} to ${formatters.fullTime.format(end)}. ${count(timestamps.length)} turns across ${buckets.length} intervals, with a peak of ${count(peak)}.`));
-  drawTempo();
-}
-
-function drawTempo() {
-  if (!tempoData) return;
-  const frame = chartContext(byId('tempo-chart'));
-  if (!frame) return;
-  const {ctx, width, height, colors} = frame;
-  const {start, end, buckets, peak} = tempoData;
-  const plot = {left: ctx.measureText(count(peak)).width + 12, right: width - 3, top: 9, bottom: height - 21};
-  const {left, right, top, bottom} = plot;
-  if (right - left < 30 || bottom <= top) return;
-  const half = Math.floor(peak / 2);
-  const labels = [[0, '0'], [1, count(peak)]];
-  if (half) labels.splice(1, 0, [half / peak, count(half)]);
-  drawChartGrid(ctx, colors, plot, labels);
-  drawChartTimeAxis(ctx, colors, plot, start, end);
-  const bucketWidth = (right - left) / buckets.length;
-  const barWidth = Math.min(25, Math.max(1, bucketWidth * .58));
-  const fill = ctx.createLinearGradient(0, top, 0, bottom);
-  fill.addColorStop(0, colors.primary);
-  fill.addColorStop(1, colors.tempoBase);
-  ctx.fillStyle = fill;
-  for (const [index, total] of buckets.entries()) {
-    if (!total) continue;
-    const barHeight = total / peak * (bottom - top);
-    const x = left + (index + .5) * bucketWidth - barWidth / 2;
-    ctx.fillRect(x, bottom - barHeight, barWidth, barHeight);
-  }
-}
-
-function drawChart() {
-  if (!chartData.length) return;
-  const frame = chartContext(byId('chart'));
-  if (!frame) return;
-  const {ctx, width, height, colors} = frame;
-  const fields = ['baselineUsd', 'actualUsd'].filter((field) => chartData.some((row) => row[field] != null));
-  const highest = Math.max(...fields.map((field) => sum(chartData, (row) => row[field])));
-  const roughStep = highest / 3 || highest;
-  const magnitude = 10 ** Math.floor(Math.log10(roughStep));
-  const step = highest ? ([1, 2, 2.5, 5, 10].find((value) => value * magnitude >= roughStep) ?? 1) * magnitude || highest : 0;
-  const tickCount = step ? Math.ceil(highest / step) : 0;
-  const maximum = tickCount * step;
-  const precision = step > 0 ? Math.min(10, Math.max(2, 1 - Math.floor(Math.log10(step)))) : 2;
-  const dollars = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD', maximumFractionDigits: precision, minimumFractionDigits: 0});
-  const amountLabel = (value) => value > 0 && value < 1e-10 ? `$${value.toExponential(1)}` : dollars.format(value);
-  const chartLabels = Array.from({length: tickCount + 1}, (_, index) => [tickCount ? index / tickCount : 0, amountLabel(index * step)]);
-  const plot = {left: ctx.measureText(amountLabel(maximum)).width + 12, right: width - 6, top: 10, bottom: height - 22};
-  const {left, right, top, bottom} = plot;
-  if (right - left < 30 || bottom <= top) return;
-  const start = Date.parse(chartData[0].at);
-  const end = Date.parse(chartData.at(-1).at);
-  drawChartGrid(ctx, colors, plot, chartLabels);
-  drawChartTimeAxis(ctx, colors, plot, start, end);
-  for (const field of fields) {
-    const actual = field === 'actualUsd';
-    const color = actual ? colors.primary : colors.secondary;
-    let cumulative = 0;
-    const points = [[left, bottom]];
-    for (const row of chartData) {
-      if (row[field] == null) continue;
-      cumulative += row[field];
-      const ratio = start === end ? 1 : (Date.parse(row.at) - start) / (end - start);
-      const value = maximum ? cumulative / maximum : 0;
-      points.push([left + ratio * (right - left), bottom - value * (bottom - top)]);
-    }
-    const [x, y] = points.at(-1);
-    if (actual && cumulative > 0) {
-      ctx.beginPath();
-      ctx.moveTo(...points[0]);
-      for (const point of points.slice(1)) ctx.lineTo(...point);
-      ctx.lineTo(x, bottom);
-      ctx.closePath();
-      ctx.globalAlpha = .12;
-      ctx.fillStyle = color;
-      ctx.fill();
-      ctx.globalAlpha = 1;
-    }
-    ctx.beginPath();
-    ctx.moveTo(...points[0]);
-    for (const point of points.slice(1)) ctx.lineTo(...point);
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
-    if (!actual) ctx.setLineDash([5, 4]);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.beginPath();
-    ctx.arc(x, y, 3.2, 0, 2 * Math.PI);
-    ctx.fillStyle = colors.surface;
-    ctx.fill();
-    ctx.stroke();
-  }
-}
-
 function statusBadge(row) {
   const status = rowStatus(row);
   const kind = Object.hasOwn(statusLabels, status) ? status : 'unknown';
@@ -945,9 +609,9 @@ function matchesFlowFilter(row) {
 
 function renderRows(items) {
   const query = byId('search').value.trim().toLowerCase();
-  const status = byId('status').value;
+  const status = statusSelect.value;
   const rows = items.filter((row) => {
-    if (status && (status === 'awaiting' ? !isAwaiting(row) : rowStatus(row) !== status)) return false;
+    if (!matchesStatus(row, status, activity.byRun)) return false;
     if (!matchesFlowFilter(row)) return false;
     return !query || [row.title, displayEventTitle(row), row.agent, assignedName(row), row.id, displaySource(sourceKey(row))]
       .some((value) => value?.toLowerCase().includes(query));
@@ -965,18 +629,29 @@ function renderRows(items) {
     const latest = row.id === selected?.id;
     const fresh = pulsesFor(row, pulseIds);
     const replying = pulsesFor(row, replyPulseIds);
+    const tokenCount = tokens(row);
+    const title = escape(displayEventTitle(row));
+    const bot = escape(assignedName(row));
     return `<tr class="${latest ? 'latest-row' : ''}${fresh ? ' is-arrival' : ''}">
       <td class="time">${optionalDate(row.at)}</td>
-      <td><button class="row-button" type="button" data-row="${index}" data-event-id="${escape(row.id)}">${escape(displayEventTitle(row))}</button>
+      <td><button class="row-button" type="button" data-row="${index}" data-event-id="${escape(row.id)}" title="${title}">${title}</button>
       ${latest || fresh ? `<span class="latest-label">${replying ? tr('有新回复', "New reply") : fresh ? tr('刚更新', "Just updated") : tr('最新', "Latest")}</span>` : ''}</td>
       <td>${escape(displaySource(sourceKey(row)))}</td>
-      <td>${escape(assignedName(row))}</td>
+      <td title="${bot}">${bot}</td>
       <td>${statusBadge(row)}</td>
-      <td class="number"${row.latencyMs == null ? tr(' title="没有可用的起止时间"', " title=\"Timing unavailable\"") : row.origin !== 'import' ? tr(' title="记录的输入到首个可见回复"', " title=\"From the recorded input to the first visible reply\"") : ''}>${latency(row.latencyMs)}</td>
-      <td class="number"${tokens(row) == null ? tr(' title="源数据未提供 Token"', " title=\"Source did not include token counts\"") : ''}>${count(tokens(row))}</td>
-      <td class="number"${row.actualUsd == null ? tr(' title="源数据未提供费用"', " title=\"Source did not include costs\"") : ''}>${amount(row.actualUsd)}</td>
+      <td class="number" data-label="${tr('用时', 'Duration')}"${row.latencyMs == null ? tr(' title="没有可用的起止时间"', " title=\"Timing unavailable\"") : row.origin !== 'import' ? tr(' title="记录的输入到首个可见回复"', " title=\"From the recorded input to the first visible reply\"") : ''}>${latency(row.latencyMs)}</td>
+      <td class="number" data-label="${tr('Token', 'Tokens')}"${tokenCount == null ? tr(' title="源数据未提供 Token"', " title=\"Source did not include token counts\"") : ''}>${count(tokenCount)}</td>
+      <td class="number" data-label="${tr('费用', 'Cost')}"${row.actualUsd == null ? tr(' title="源数据未提供费用"', " title=\"Source did not include costs\"") : ''}>${amount(row.actualUsd)}</td>
     </tr>`;
-  }).join('') : tr('<tr><td class="empty-row" colspan="8">当前没有匹配事件。</td></tr>', "<tr><td class=\"empty-row\" colspan=\"8\">No matching events.</td></tr>");
+  }).join('') : `<tr><td class="empty-row" colspan="8">${displayEvents.length
+    ? tr('没有匹配的事件。', 'No matching events.')
+    : tr('还没有事件。连接 Grok Bot 或导入记录后，事件会显示在这里。', 'Connect Grok Bot or import records to see events here.')}
+    ${displayEvents.length ? `<button type="button" class="clear-filters">${tr('清除筛选', 'Clear filters')}</button>` : ''}</td></tr>`;
+  root.querySelector('.clear-filters')?.addEventListener('click', () => {
+    resetFilters();
+    render();
+    byId('search').focus();
+  });
   for (const button of root.querySelectorAll('[data-row]')) {
     if (button.dataset.eventId === priorRow) button.focus({preventScroll: true});
     button.addEventListener('click', () => openDetail(shown[Number(button.dataset.row)], button));
@@ -1002,8 +677,14 @@ function renderRunAccess() {
   if (local.desktopActivity?.access !== 'permission') byId('run-access-note').hidden = true;
 }
 
+function renderEventViews(items) {
+  renderMetrics(items);
+  renderFlow(items);
+  renderRows(items);
+}
+
 function render() {
-  displayEvents = mergeEventLog(local.status === 'connected' ? local.events : [], operations.events(), localizeImportedEvents(saved));
+  displayEvents = mergeEventLog(local.status === 'connected' ? local.events : [], ledger.events(), localizeImportedEvents(saved));
   if (detailId && !displayEvents.some((row) => row.id === detailId && row.status === 'handed-off')) {
     byId('detail-content').querySelector('.handoff-recovery')?.remove();
   }
@@ -1020,11 +701,9 @@ function render() {
     button.setAttribute('aria-pressed', String(Number(button.dataset.range) === days));
   }
   const items = withinPeriod();
-  renderQuota();
-  renderMetrics(items);
-  renderFlow(items);
-  renderUsage(items);
-  renderRows(items);
+  renderQuota(local, native);
+  renderEventViews(items);
+  renderUsage(items, local);
 }
 
 function openDetail(row, trigger) {
@@ -1046,7 +725,7 @@ function openDetail(row, trigger) {
   const canCopy = row.origin === 'workbench' && row.status === 'handed-off';
   const observedId = row.origin === 'grok' ? row.id : row.origin === 'workbench' ? row.observedId : null;
   const conversationBot = row.origin === 'grok' ? row.agentKey : row.targetKey;
-  const canReadConversation = native && account && observedId && conversationBot;
+  const canReadConversation = native && ledger.account && observedId && conversationBot;
   const canAcknowledge = rowActivity(row)?.status === 'completion-unconfirmed';
   byId('detail-content').innerHTML = `
     ${canReadConversation ? tr('<section class="detail-section"><h3>对话</h3><div id="detail-conversation"><p role="status">正在读取本机对话…</p></div></section>', "<section class=\"detail-section\"><h3>Conversation</h3><div id=\"detail-conversation\"><p role=\"status\">Loading local conversation…</p></div></section>") : ''}
@@ -1095,10 +774,10 @@ function openDetail(row, trigger) {
 
 async function showConversation(eventId, observedId, targetKey, isHandoff) {
   const pane = byId('detail-conversation');
-  const accountKey = account;
-  const revision = ledgerEpoch;
+  const accountKey = ledger.account;
+  const revision = ledger.revision;
   const stillOpen = () => pane.isConnected && byId('detail-dialog').open && detailId === eventId &&
-    account === accountKey && ledgerEpoch === revision;
+    ledger.account === accountKey && ledger.revision === revision;
   const notice = document.createElement('p');
   notice.className = 'conversation-notice';
   notice.setAttribute('role', 'status');
@@ -1260,6 +939,7 @@ function updateLanguageButtons() {
 }
 
 localizeDocument(document);
+syncStatusFilter();
 updateLanguageButtons();
 function changeLanguage(event) {
   const choice = event.currentTarget.dataset.language;
@@ -1267,6 +947,7 @@ function changeLanguage(event) {
   const language = setLanguage(choice);
   setFormatters();
   localizeDocument(document);
+  syncStatusFilter();
   updateLanguageButtons();
   try { localStorage.setItem(languageKey, language); } catch {}
   const preference = window.webkit?.messageHandlers?.workbenchSetLanguage;
@@ -1310,34 +991,21 @@ for (const dialog of document.querySelectorAll('dialog')) {
 }
 
 byId('board-emblem').innerHTML = relay('relay-orb--compact');
-new ResizeObserver(drawChart).observe(byId('chart-wrap'));
-new ResizeObserver(drawTempo).observe(byId('tempo'));
 new ResizeObserver(drawFlow).observe(byId('flow'));
 new IntersectionObserver(([entry]) => entry.target.classList.toggle('is-visible', entry.isIntersecting)).observe(byId('flow'));
 render();
 
-async function loadLedger(key, revision) {
+async function loadLedger() {
+  const revision = ledger.revision;
   try {
-    const state = await bridge('workbenchLedger', {op: 'load', accountKey: key});
-    if (account !== key || ledgerEpoch !== revision) return;
-    if (!state?.ok) throw new Error(state?.error || tr('读取本机事件账本失败。', "Could not read the local event ledger."));
-    const candidate = createEventStore(state.data);
-    if (!candidate.hasBindings()) {
-      const bindings = firstRoleBindings();
-      if (Object.keys(bindings).length) {
-        candidate.setBindings(bindings);
-        const persisted = await bridge('workbenchLedger', {op: 'save', accountKey: key, data: candidate.serialize()});
-        if (account !== key || ledgerEpoch !== revision) return;
-        if (!persisted?.ok) throw new Error(persisted?.error || tr('无法保存角色默认绑定。', "Could not save role bindings."));
-      }
-    }
-    operations = candidate;
-    ledgerReady = true;
-    render();
-    reconcileMirror();
+    if (!await ledger.load()) return;
   } catch (failure) {
-    if (account === key && ledgerEpoch === revision) report(failure.message, 'error');
+    if (ledger.revision === revision) report(failure.message + tr(' 点击刷新重试。', ' Click Refresh to retry.'), 'error');
+    return;
   }
+  report();
+  render();
+  reconcileMirror();
 }
 
 if (native) {
@@ -1351,9 +1019,7 @@ if (native) {
     const feedback = byId('sync-feedback');
     if (feedback.dataset.type === 'permission' && local.desktopActivity?.access !== 'permission') feedback.hidden = true;
     renderRunAccess();
-    const items = withinPeriod();
-    renderFlow(items);
-    renderRows(items);
+    renderEventViews(withinPeriod());
   };
   window.grokWorkbenchPauseMonitoring = (scope) => {
     if (scope < local.desktopScope) return;
@@ -1381,7 +1047,7 @@ if (native) {
     activity = runContinuity.update(payload);
     desktopView = activityView();
     const nextAccount = local.status === 'connected' && typeof local.accountKey === 'string' ? local.accountKey : null;
-    const changedAccount = account !== nextAccount;
+    const changedAccount = ledger.selectAccount(nextAccount);
     if (changedAccount || (syncFeedback.dataset.type === 'permission' && payload.desktopActivity?.access !== 'permission') ||
         (payload.status === 'connected' && syncFeedback.dataset.type === 'error' && !byId('sync-refresh').disabled)) {
       syncFeedback.hidden = true;
@@ -1391,18 +1057,10 @@ if (native) {
     const previousObserved = lastObservedId;
     lastObservedId = update.latestId;
     if (changedAccount) {
-      account = nextAccount;
-      ledgerEpoch++;
-      operations = createEventStore();
-      ledgerReady = false;
       focusId = update.latestId;
       clearPulses();
       clearTimeout(pulseTimer);
-      flowFilter = null;
-      page = 0;
-      days = 0;
-      byId('search').value = '';
-      byId('status').value = '';
+      resetFilters();
       byId('live-announcement').textContent = '';
       routingControls.closeApprovals();
       if (byId('detail-dialog').open) byId('detail-dialog').close();
@@ -1410,7 +1068,7 @@ if (native) {
       byId('detail-time').textContent = '';
       byId('detail-content').replaceChildren();
       report();
-      if (account) void loadLedger(account, ledgerEpoch);
+      if (nextAccount) void loadLedger();
     } else if (update.arrivals.length || update.replies.length || update.newBots.length) {
       const ids = new Set([...update.arrivals, ...update.replies].map((row) => row.id));
       const changed = ids.delete(update.latestId) ? [update.latestId, ...ids] : [...ids];
@@ -1421,7 +1079,7 @@ if (native) {
         update.arrivals.length ? tr(`Grok Bot 同步了 ${count(update.arrivals.length)} 条事件。`, `Grok Bot synced ${count(update.arrivals.length)} events.`) :
           tr(`Grok Bot 名册新增 ${count(update.newBots.length)} 个 Bot。`, `${count(update.newBots.length)} new bots in the Grok Bot roster.`);
     } else if (!pulseIds.size && (!focusId || focusId === previousObserved || !payload.events.some((row) => row.id === focusId) &&
-        !operations.events().some((row) => rowMatches(row, focusId)))) {
+        !ledger.events().some((row) => rowMatches(row, focusId)))) {
       focusId = update.latestId;
     }
     render();

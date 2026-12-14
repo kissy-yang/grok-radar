@@ -57,9 +57,14 @@ resources="$dest/Resources/Workbench"
 mkdir -p -- "$dest/MacOS" "$resources"
 cp -- "$mac_dir/Info.plist" "$dest/Info.plist"
 cp -- "$mac_dir/Workbench.icns" "$dest/Resources/Workbench.icns"
-for asset in index.html style.css mascot.css app.mjs data.mjs i18n.mjs otlp.mjs live-updates.mjs routing.mjs routing-controls.mjs event-store.mjs weekly-quota.mjs; do
+cp -- "$mac_dir/web-assets.txt" "$dest/Resources/web-assets.txt"
+while IFS= read -r asset || [[ -n "$asset" ]]; do
+    if [[ ! "$asset" =~ ^[a-z0-9-]+\.(mjs|html|css)$ || -L "$project_dir/$asset" ]]; then
+        printf 'Invalid web asset: %s\n' "$asset" >&2
+        exit 2
+    fi
     cp -- "$project_dir/$asset" "$resources/$asset"
-done
+done < "$dest/Resources/web-assets.txt"
 
 xcrun --sdk macosx swiftc -O -parse-as-library \
     -target arm64-apple-macos13.0 \

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <meta name="theme-color" content="#f7f6f1">
+  <meta name="theme-color" content="#f4f7fb">
   <title>Grok Radar</title>
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./mascot.css">
@@ -13,6 +13,11 @@
 <body>
   <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <symbol id="i-logo" viewBox="0 0 24 24"><path d="M5 6h5l4 6h5M5 18h5l4-6M3 6h2m-2 12h2m14-6h2"/><circle cx="3" cy="6" r="1"/><circle cx="3" cy="18" r="1"/><circle cx="21" cy="12" r="1"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M3 7h5m5 0h8M3 17h9m5 0h4"/><circle cx="10" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></symbol>
+    <symbol id="i-muted" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M8 12h8"/></symbol>
+    <symbol id="i-confirm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 5-5"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3 13 6 5h12l3 8v6H3zM3 13h5l1.5 2h5l1.5-2h5"/></symbol>
     <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></symbol>
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V3m-4 4 4-4 4 4M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></symbol>
@@ -39,14 +44,23 @@
 
   <header class="header">
     <div class="header-inner">
-      <span class="view-tab board-name"><svg aria-hidden="true"><use href="#i-logo"></use></svg><span data-en="Workbench">事件工作台</span></span>
+      <div class="board-brand">
+        <span class="board-emblem" id="board-emblem"></span>
+        <div class="board-title">
+          <h1 id="overview-heading">Grok Radar</h1>
+          <div class="summary-actions">
+            <span id="dataset" class="dataset" role="status"><span class="dataset-dot"></span><span id="dataset-label" data-en="Checking connection">正在核对连接</span></span>
+            <p id="overview-copy"></p>
+          </div>
+        </div>
+      </div>
       <div class="header-actions">
         <div class="toolbar-utilities" role="group" aria-label="工作台工具" data-en-aria-label="Workbench tools">
           <button id="sync-refresh" class="button" type="button" title="重新读取 Grok Bot 的本机数据" data-en-title="Refresh data from Grok Bot" hidden><svg aria-hidden="true"><use href="#i-refresh"></use></svg><span data-en="Refresh">刷新</span></button>
-          <button id="routing-bindings-open" class="button" type="button" data-en="Role bindings" disabled>角色绑定</button>
+          <button id="routing-bindings-open" class="button" type="button" disabled><svg aria-hidden="true"><use href="#i-sliders"></use></svg><span data-en="Role bindings">角色绑定</span></button>
           <button id="import-open" class="button" type="button"><svg aria-hidden="true"><use href="#i-upload"></use></svg><span data-en="Import records">导入记录</span></button>
         </div>
-        <button id="route-add" class="button button-primary" type="button" data-en="Add event" disabled>加入事件</button>
+        <button id="route-add" class="button button-primary" type="button" disabled><svg aria-hidden="true"><use href="#i-plus"></use></svg><span data-en="Add event">加入事件</span></button>
         <div id="language-control" class="segmented language-control" role="group" aria-label="Language / 语言">
           <button type="button" data-language="en" lang="en" aria-pressed="false">English</button>
           <button type="button" data-language="zh-CN" lang="zh-CN" aria-pressed="true">简体中文</button>
@@ -61,16 +75,6 @@
       <small id="sync-data-result"></small>
     </p>
     <section class="board-heading" aria-labelledby="overview-heading">
-      <div class="board-brand">
-        <span class="board-emblem" id="board-emblem"></span>
-        <div class="board-title">
-          <h1 id="overview-heading">Grok Radar</h1>
-          <div class="summary-actions">
-            <span id="dataset" class="dataset" role="status"><span class="dataset-dot"></span><span id="dataset-label" data-en="Checking connection">正在核对连接</span></span>
-            <p id="overview-copy"></p><span id="board-timeline" class="board-timeline" aria-hidden="true"></span>
-          </div>
-        </div>
-      </div>
       <div class="board-summary">
         <section id="weekly-quota" class="weekly-quota" aria-labelledby="weekly-quota-label" hidden>
           <header class="quota-heading">
@@ -107,7 +111,7 @@
     <p id="workbench-notice" class="workbench-notice" role="status" hidden></p>
     <div class="overview-grid">
       <section class="panel route-panel" aria-labelledby="flow-title">
-        <div class="panel-heading"><div><h2 id="flow-title" data-en="Event flow">事件路由</h2><p id="flow-subtitle" data-en="From event sources to specialist bots">从触发源到专项 Bot</p></div><div class="flow-heading-actions"><button class="button" id="run-access" type="button" title="读取 Grok Bot 侧栏的运行状态" data-en-title="Read live status from the Grok Bot sidebar" data-en="Connect live status" hidden>连接实时状态</button><span id="flow-rate" class="pill"></span></div></div>
+        <div class="panel-heading"><div><h2 id="flow-title" data-en="Event flow">事件路由</h2><p id="flow-subtitle" data-en="From event sources to specialist bots">从触发源到专项 Bot</p></div><div class="flow-heading-actions"><button class="button" id="run-access" type="button" title="读取 Grok Bot 侧栏的运行状态" data-en-title="Read live status from the Grok Bot sidebar" data-en="Connect live status" hidden>连接实时状态</button><span id="flow-rate" class="pill latest-recipient"></span></div></div>
         <p id="run-access-note" class="workbench-notice run-access-note" role="status" hidden></p>
         <div id="flow"></div>
       </section>
@@ -120,7 +124,10 @@
         <dl id="sync-details" class="sync-details" hidden></dl>
         <div id="usage-summary" class="usage-summary"></div>
         <div id="chart-wrap"><canvas id="chart" role="img" aria-label="累计费用折线图" data-en-aria-label="Cumulative cost chart"></canvas></div>
-        <div id="chart-legend" class="chart-legend"></div>
+        <div id="chart-legend" class="chart-legend" hidden>
+          <span data-en="Actual cost">实际费用</span>
+          <span data-en="Baseline cost">基准费用</span>
+        </div>
       </section>
     </div>
     <section id="activity" class="panel activity" aria-labelledby="activity-title">
@@ -133,25 +140,32 @@
             <button type="button" data-range="7" aria-pressed="false" data-en="Last 7 days">近 7 天</button>
           </div>
           <label class="search"><svg aria-hidden="true"><use href="#i-search"></use></svg><input id="search" type="search" placeholder="搜索事件、Bot 或 ID" data-en-placeholder="Search events, bots, or IDs" aria-label="搜索事件、Bot 或 ID" data-en-aria-label="Search events, bots, or IDs"></label>
-          <label class="select" id="status-filter">
-            <select id="status" aria-label="按状态筛选" data-en-aria-label="Filter by status">
-              <option value="" data-en="All statuses">全部状态</option>
-              <option value="draft" data-en="Pending handoff">待交接</option>
-              <option value="awaiting" data-en="Awaiting confirmation">待镜像确认</option>
-              <option value="confirmed" data-en="Confirmed">已确认</option>
-              <option value="observed" data-en="Synced">已同步</option>
-              <option value="ignored" data-en="Ignored">已忽略</option>
-              <option value="rejected" data-en="Rejected">已驳回</option>
-              <option value="done" data-en="Completed">已完成</option>
-              <option value="failed" data-en="Failed">失败</option>
-              <option value="running" data-en="Running">运行中</option>
-              <option value="waiting-reply" data-en="Waiting for reply">等待回复</option>
-              <option value="waiting-followup" data-en="Waiting for follow-up">等待后续</option>
-              <option value="completion-unconfirmed" data-en="Completion unconfirmed">结束待确认</option>
-              <option value="unknown" data-en="Unknown">未记录</option>
-            </select>
-            <svg aria-hidden="true"><use href="#i-down"></use></svg>
-          </label>
+          <div class="status-filter">
+            <label class="select" id="status-filter">
+              <select id="status" aria-label="按状态筛选" data-en-aria-label="Filter by status">
+                <option value="" data-en="All statuses">全部状态</option>
+                <option value="draft" data-en="Pending handoff">待交接</option>
+                <option value="awaiting" data-en="Awaiting confirmation">待镜像确认</option>
+                <option value="confirmed" data-en="Confirmed">已确认</option>
+                <option value="observed" data-en="Synced">已同步</option>
+                <option value="ignored" data-en="Ignored">已忽略</option>
+                <option value="rejected" data-en="Rejected">已驳回</option>
+                <option value="done" data-en="Completed">已完成</option>
+                <option value="failed" data-en="Failed">失败</option>
+                <option value="running" data-en="Running">运行中</option>
+                <option value="waiting-input" data-en="Needs your input">等你处理</option>
+                <option value="waiting-reply" data-en="Waiting for reply">等待回复</option>
+                <option value="waiting-followup" data-en="Waiting for follow-up">等待后续</option>
+                <option value="completion-unconfirmed" data-en="Completion unconfirmed">结束待确认</option>
+                <option value="unknown" data-en="Unknown">未记录</option>
+              </select>
+              <svg aria-hidden="true"><use href="#i-down"></use></svg>
+            </label>
+            <button type="button" id="status-trigger" class="status-trigger" role="combobox" aria-controls="status-menu" aria-expanded="false" popovertarget="status-menu" hidden>
+              <span id="status-value"></span><span class="status-chevrons" aria-hidden="true"></span>
+            </button>
+            <div id="status-menu" class="status-menu" role="listbox" popover="auto"></div>
+          </div>
         </div>
       </div>
       <div id="active-filter" class="active-filter" hidden></div>

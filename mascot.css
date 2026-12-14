@@ -11,11 +11,24 @@
   pointer-events: none;
 }
 
+.router .relay-orb::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle, #eff6ff 0 55%, #e2edfb99 56% 57%, transparent 58% 69%, #d5e5f4 70%);
+  box-shadow: 0 0 0 8px #ebf3ff73, 0 0 0 9px #c0d5ed55, 0 0 0 19px #f0f6ff50;
+}
+.router .relay-orb--running::before {
+  background: radial-gradient(circle, #effbfa 0 55%, #ceede7a6 56% 57%, transparent 58% 69%, #c4ebe5 70%);
+  box-shadow: 0 0 0 8px #dff7f250, 0 0 0 9px #abdbd45c, 0 0 0 19px #e8f9f64f;
+}
+
 .relay-orb__ticks {
   position: absolute;
   inset: 1%;
   border-radius: 50%;
-  background: repeating-conic-gradient(from 4deg, #bcc2d0 0deg 1.5deg, #eef0f5 1.5deg 2deg, transparent 2deg 8deg);
+  background: repeating-conic-gradient(from 4deg, #839ec2 0deg 1deg, transparent 1deg 6deg);
   -webkit-mask-image: radial-gradient(closest-side, transparent 83%, #000 83.7% 96%, transparent 97%);
   mask-image: radial-gradient(closest-side, transparent 83%, #000 83.7% 96%, transparent 97%);
   opacity: .9;
@@ -91,7 +104,7 @@
 }
 
 .relay-orb--running .relay-orb__ticks {
-  background: repeating-conic-gradient(from 4deg, #b0bfc9 0deg 1.7deg, transparent 1.7deg 8deg);
+  background: repeating-conic-gradient(from 4deg, #87b9b9 0deg 1deg, transparent 1deg 6deg);
 }
 .relay-orb--running .relay-orb__ticks::after {
   content: '';

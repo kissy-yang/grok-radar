@@ -84,6 +84,19 @@ test('imports Grok.com billing token buckets, keeping only Grok Bot and USD char
   assert.doesNotMatch(JSON.stringify(result), /private|grok-4\.7/);
 });
 
+test('deduplicates billing by the full source ID even when the display IDs are shortened', () => {
+  const prefix = 'x'.repeat(160);
+  const line = (id, cost) => [id, AT, 'grok-bot', 'USD', cost];
+  const input = csv([
+    ['Billing Item ID', 'Event Time', 'Product', 'Pricing Currency', 'Pricing Contracted'],
+    line(prefix + 'a', '1'), line(prefix + 'b', '2'), line(prefix + 'a', '1'),
+  ]);
+  const {events, skipped} = parseImport(input, 'billing.csv');
+  assert.deepEqual(events.map(row => row.actualUsd), [1, 2]);
+  assert.notEqual(events[0].id, events[1].id);
+  assert.equal(skipped, 1);
+});
+
 test('imports only explicit Cursor Grok Bot tags and preserves duplicate CSV lines', () => {
   const metered = [AT, 'agent, "A"\nsecond line', '', 'On-Demand', 'grok-bot-automation', '', '', '3', '1,200', '8', '1211', '$0.022'];
   const included = [AT, '', '', 'Included', 'grok-bot', '', '0', '4.5', '', '0', '', 'Included'];

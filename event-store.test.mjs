@@ -20,6 +20,21 @@ function mirror(event, change = {}) {
   return {id: 'local:receipt', handoffId: event.id, agentKey: target.targetKey, at: after, hasBotOutput: false, ...change};
 }
 
+test('a draft copy can change records and bindings without mutating the live ledger', () => {
+  const live = create();
+  const event = live.add('pr-opened', input);
+  live.reserve(event.id, target);
+  const before = live.serialize();
+  const candidate = live.fork();
+  assert.equal(candidate.events()[0].status, 'dispatching');
+  candidate.setBindings({REVIEWER: target.targetKey});
+  candidate.reconcile([mirror(event)]);
+  candidate.add('webhook-ping', input);
+  assert.equal(candidate.events()[0].status, 'confirmed');
+  assert.equal(live.serialize(), before);
+  assert.equal(create(candidate.serialize()).serialize(), candidate.serialize());
+});
+
 test('routes all supported event types without inheriting rehearsal costs or draft text', () => {
   const store = create();
   const expected = [

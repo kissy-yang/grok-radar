@@ -1,17 +1,15 @@
-# 在 GitHub 首发
+# 发布说明
 
-仓库名可以用 `grok-radar`。项目简介可使用下面这一句。
+仓库地址为 `grok-radar`（GitHub Topics：`macos`、`swift`、`grok-bot`、`dashboard`、`local-first`）。
 
 > A local macOS dashboard for Grok Bot activity, conversations, and weekly quota.
 
-Topics 可添加 `macos`、`swift`、`grok-bot`、`dashboard`、`local-first`。
+## 发布新版本
 
-## 源码首发
-
-1. 确认仓库归属、[MIT 许可与版权署名](../LICENSE)。检查拟提交的文件，保留源码、应用图标、合成示例和公开资料。
-2. 如果目录尚未初始化 Git，运行 `git init -b main`。检查暂存范围后提交。在 GitHub 创建公开仓库，再把首个提交推上去。
-3. 检查 README 截图、[测试工作流](../.github/workflows/checks.yml) 和 Issue 表单。开启[私密漏洞报告](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository)。
-4. 用与 `mac/Info.plist` 一致的版本创建 GitHub Release。以[版本记录](../CHANGELOG.md)为发布说明，并注明用户可[从源码构建](../README.md#从源码运行)。
+1. 更新 `mac/Info.plist` 中的 `CFBundleShortVersionString` 与 `CFBundleVersion`，并在[版本记录](../CHANGELOG.md)补充对应版本的变更说明。
+2. 运行本机验证（JS 测试、Swift 测试、`plutil -lint`、构建与签名校验，命令见[贡献指南](../CONTRIBUTING.md#本机验证)），确保 `.github/workflows/checks.yml` 全部通过。
+3. 通过 Pull Request 合并到 `main`，在 PR 说明中写清改动摘要、影响范围与实际验证结果；提交文件仅保留源码、应用图标、合成示例和公开资料，不包含个人数据或本地构建产物。
+4. 在 `main` 上创建与 `mac/Info.plist` 一致的标签（如 `v0.2.0`）并发布 GitHub Release。发布说明以[版本记录](../CHANGELOG.md)为基础提供中英文摘要，注明 MIT 许可及[从源码运行](../README.md#从源码运行)说明。
 
 ## 分发 Mac 安装包
 
