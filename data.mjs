@@ -255,10 +255,13 @@ function parseCsvImport(text) {
   const billingIds = new Set();
   const result = collectEvents(rows, (row) => {
     if (row.length !== header.length) return null;
-    const event = makeEvent((column) => row[columns.get(column)]?.trim() ?? '');
+    const get = (column) => row[columns.get(column)]?.trim() ?? '';
+    const event = makeEvent(get);
     if (!isGrokExport || !event?.id) return event;
-    if (billingIds.has(event.id)) return null;
-    billingIds.add(event.id);
+    // Display IDs are shortened. Only the full billing ID identifies a duplicate.
+    const billingId = get('billing item id');
+    if (billingIds.has(billingId)) return null;
+    billingIds.add(billingId);
     return event;
   }, costLabel);
   if (!result.events.length) {

@@ -196,9 +196,14 @@ function compactRecord(event) {
 }
 
 export function createEventStore(rawJson = null, {makeId = defaultId, now = Date.now, resumeInterrupted = true} = {}) {
-  const restored = restoreLedger(rawJson, resumeInterrupted);
-  const {rows} = restored;
-  let bindings = restored.bindings;
+  return openStore(restoreLedger(rawJson, resumeInterrupted), makeId, now);
+}
+
+function openStore({rows, bindings}, makeId, now) {
+  // Records and bindings are immutable. Only the index needs copying for a pending edit.
+  function fork() {
+    return openStore({rows: new Map(rows), bindings}, makeId, now);
+  }
 
   function get(id) {
     const event = rows.get(id);
@@ -238,13 +243,13 @@ export function createEventStore(rawJson = null, {makeId = defaultId, now = Date
     });
   }
 
-  function complete(id, {ok, error} = {}) {
+  function complete(id, {ok, error} = {}, receivedAt) {
     const event = get(id);
     if (typeof ok !== 'boolean') throw new TypeError(tr("缺少明确的交接结果。", "The handoff result is missing."));
     if (event.status === 'confirmed' || (ok && event.status === 'handed-off')) return event;
     if (event.status !== 'dispatching') throw new Error(tr("该事件没有进行中的交接。", "This event has no handoff in progress."));
     if (ok) {
-      return patch(event, {status: 'handed-off', openedAt: dateTime(now()), handoffUncertain: false});
+      return patch(event, {status: 'handed-off', openedAt: dateTime(receivedAt ?? now()), handoffUncertain: false});
     }
     return patch(event, {
       status: 'draft', approval: 'pending',
@@ -323,7 +328,7 @@ export function createEventStore(rawJson = null, {makeId = defaultId, now = Date
   }
 
   return {
-    add, reject, reserve, complete, markUncertain, reconcile,
+    add, reject, reserve, complete, markUncertain, reconcile, fork,
     events: () => [...rows.values()], serialize,
     getBindings: () => bindings ?? emptyBindings,
     hasBindings: () => bindings !== null,

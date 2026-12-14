@@ -149,8 +149,11 @@ export function createRoutingControls({
     submit.type = 'submit';
     form.append(field(tr('事件类型', 'Event type'), kind), field(tr('标题', 'Title'), title), field(tr('说明（可选）', 'Description (optional)'), details), testOption, error, submit);
     modal.content.append(form);
+    const state = {modal, form, kind, error, submit, resetTestChoice, revision: 0};
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
+      if (submit.disabled) return;
+      const revision = state.revision;
       setError(error);
       submit.disabled = true;
       try {
@@ -159,14 +162,14 @@ export function createRoutingControls({
           details: details.value,
           testReplyOnly: !testOnly.disabled && testOnly.checked,
         });
-        modal.element.close();
+        if (state.revision === revision && modal.element.open) modal.element.close();
       } catch (failure) {
-        setError(error, failure.message);
+        if (state.revision === revision && modal.element.open) setError(error, failure.message);
       } finally {
-        submit.disabled = false;
+        if (state.revision === revision) submit.disabled = false;
       }
     });
-    return {modal, form, kind, error, resetTestChoice};
+    return state;
   }
 
   function refreshQueue() {
@@ -286,6 +289,8 @@ export function createRoutingControls({
       updateLanguage();
       intake ??= createIntake();
       if (intake.modal.element.open) return;
+      intake.revision++;
+      intake.submit.disabled = false;
       intake.form.reset();
       intake.resetTestChoice();
       setError(intake.error);

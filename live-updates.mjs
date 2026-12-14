@@ -184,7 +184,9 @@ export function createRunContinuity() {
         tracking.delete(key);
         item = null;
       }
-      if (!hint && !item && desktop !== 'working') continue;
+      // Waiting can be the first desktop sample. Without a matching turn it
+      // belongs to the bot alone, never to an arbitrary historical event.
+      if (!hint && !item && desktop !== 'working' && desktop !== 'waiting') continue;
       // An old unanswered mirror entry must not keep the card on screen forever.
       if (!hint && !desktop) {
         if (item?.seenWorking) {

@@ -8,20 +8,18 @@ private final class WorkbenchAssets: NSObject, WKURLSchemeHandler {
     static let scheme = "grok-workbench"
     static let home = URL(string: "\(scheme)://local/index.html")!
 
-    private static let types = [
-        "/index.html": "text/html",
-        "/style.css": "text/css",
-        "/mascot.css": "text/css",
-        "/app.mjs": "text/javascript",
-        "/weekly-quota.mjs": "text/javascript",
-        "/data.mjs": "text/javascript",
-        "/event-store.mjs": "text/javascript",
-        "/i18n.mjs": "text/javascript",
-        "/live-updates.mjs": "text/javascript",
-        "/otlp.mjs": "text/javascript",
-        "/routing.mjs": "text/javascript",
-        "/routing-controls.mjs": "text/javascript",
-    ]
+    private static let types: [String: String] = {
+        guard let url = Bundle.main.url(forResource: "web-assets", withExtension: "txt"),
+              let manifest = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
+        let mime = ["html": "text/html", "css": "text/css", "mjs": "text/javascript"]
+        var result: [String: String] = [:]
+        for line in manifest.split(whereSeparator: \.isNewline) {
+            let name = String(line)
+            guard name.wholeMatch(of: #/[a-z0-9-]+\.(html|css|mjs)/#) != nil else { return [:] }
+            result["/" + name] = mime[(name as NSString).pathExtension]
+        }
+        return result
+    }()
 
     private let directory: URL
 
@@ -186,6 +184,8 @@ private final class WorkbenchApp: NSObject, NSApplicationDelegate, WKNavigationD
             installMenus()
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            // 辅助功能按临时签名记住某一份构建。开关开着但当前进程读不到时，再向系统申请一次。
+            _ = GrokDesktopActivity.requestPermission()
         }
 
         if !verify {
